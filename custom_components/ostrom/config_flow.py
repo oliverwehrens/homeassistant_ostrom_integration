@@ -70,9 +70,10 @@ class OstromConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     @staticmethod
     def async_get_options_flow(config_entry):
         """Get the options flow for this handler."""
-        return OstromOptionsFlowHandler(config_entry)
+        return OstromOptionsFlowHandler()
 
-    def validate_credentials(self, client_id: str, client_secret: str, zip_code: str, environment: str) -> bool:
+    @staticmethod
+    def validate_credentials(client_id: str, client_secret: str, zip_code: str, environment: str) -> bool:
         """Validate the credentials."""
         try:
             env_prefix = f"{environment}.ostrom-api.io"
@@ -115,35 +116,48 @@ class OstromConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             return False
 
 class OstromOptionsFlowHandler(config_entries.OptionsFlow):
-    """Handle Ostrom options."""
-
-    def __init__(self, config_entry: config_entries.ConfigEntry) -> None:
-        """Initialize options flow."""
-        self.config_entry = config_entry
+    """Handle Ostrom options (credentials, ZIP code, environment)."""
 
     async def async_step_init(self, user_input=None):
         """Manage the options."""
         errors = {}
+        current = {**self.config_entry.data, **self.config_entry.options}
 
         if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
+            try:
+                valid = await self.hass.async_add_executor_job(
+                    OstromConfigFlow.validate_credentials,
+                    user_input["client_id"],
+                    user_input["client_secret"],
+                    user_input["zip_code"],
+                    user_input["environment"],
+                )
+            except Exception as e:
+                _LOGGER.error("Error during Ostrom validation: %s", str(e), exc_info=True)
+                valid = False
+
+            if valid:
+                # Saving options triggers the update listener, which reloads the entry.
+                return self.async_create_entry(title="", data=user_input)
+            errors["base"] = "invalid_auth"
+            current = {**current, **user_input}
 
         schema = vol.Schema({
             vol.Required(
                 "client_id",
-                description={"suggested_value": self.config_entry.data.get("client_id")}
+                description={"suggested_value": current.get("client_id")}
             ): str,
             vol.Required(
                 "client_secret",
-                description={"suggested_value": self.config_entry.data.get("client_secret")}
+                description={"suggested_value": current.get("client_secret")}
             ): str,
             vol.Required(
                 "zip_code",
-                description={"suggested_value": self.config_entry.data.get("zip_code")}
+                description={"suggested_value": current.get("zip_code")}
             ): str,
             vol.Required(
                 "environment",
-                default=self.config_entry.data.get("environment", ENV_PRODUCTION)
+                default=current.get("environment", ENV_PRODUCTION)
             ): selector.SelectSelector(
                 selector.SelectSelectorConfig(
                     options=[
@@ -160,4 +174,4 @@ class OstromOptionsFlowHandler(config_entries.OptionsFlow):
             step_id="init",
             data_schema=schema,
             errors=errors
-        ) 
+        )
