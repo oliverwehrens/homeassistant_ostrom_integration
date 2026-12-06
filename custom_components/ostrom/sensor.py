@@ -171,7 +171,7 @@ class OstromDataCoordinator(DataUpdateCoordinator):
             name="Ostrom Energy",
             manufacturer="Ostrom API",
             model="Price Monitoring",
-            sw_version="0.8",
+            sw_version="1.5",
         )
         self.contract_id = None
         self._statistics_task: Optional[asyncio.Task] = None
