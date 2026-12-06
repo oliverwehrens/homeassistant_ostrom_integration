@@ -35,6 +35,14 @@ For each hour: `kWh × (grossKwhPrice + grossKwhTaxAndLevies) / 100` EUR, using 
 - On first start the cost is calculated for the full existing consumption history (backfill). Hours without a spot price are skipped and logged as a warning.
 - The cost statistic is derived from the stored consumption statistic. Newly imported consumption hours appear in the cost statistic with the next update (within about 10 minutes).
 
+### Wrong history from versions before 1.2
+
+Versions before 1.2 stored hourly consumption in the wrong unit and counted some hours several times. If your history was imported by such a version, monthly consumption can be many times too high and the cost close to zero.
+
+The integration checks this on startup. If it finds such data, it shows a repair under **Settings → System → Repairs** ("Ostrom consumption history is wrong"). Submitting it deletes the Ostrom consumption and cost statistics and imports the full history again from the Ostrom API. This takes a few minutes.
+
+You can also start this manually with the action `ostrom.rebuild_statistics` (**Developer tools → Actions**).
+
 ## ⚙️ Sensors
 
 ![Ostrom Sensors](https://github.com/oliverwehrens/homeassistant_ostrom_integration/blob/main/images/ostrom_sensors.png?raw=true)

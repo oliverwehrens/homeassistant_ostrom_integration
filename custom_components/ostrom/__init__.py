@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import logging
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.const import Platform
 
 _LOGGER = logging.getLogger(__name__)
@@ -22,11 +23,24 @@ async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> Non
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unloaded:
+        hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
+    return unloaded
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     """Set up the Ostrom component."""
     _LOGGER.info("Setting up Ostrom integration")
     hass.states.async_set("ostrom.status", "running")
     hass.data.setdefault(DOMAIN, {})
+
+    async def _rebuild_statistics(call: ServiceCall) -> None:
+        """Delete and re-import the consumption and cost statistics."""
+        coordinators = list(hass.data.get(DOMAIN, {}).values())
+        if not coordinators:
+            raise HomeAssistantError("Ostrom integration is not loaded")
+        # The statistics are shared by all entries, so one rebuild is enough
+        await coordinators[0].async_rebuild_statistics()
+
+    hass.services.async_register(DOMAIN, "rebuild_statistics", _rebuild_statistics)
     return True 

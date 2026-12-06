@@ -75,5 +75,27 @@
                 "production": "Produktionsumgebung"
             }
         }
+    },
+    "issues": {
+        "legacy_statistics": {
+            "title": "Ostrom-Verbrauchshistorie ist fehlerhaft",
+            "fix_flow": {
+                "step": {
+                    "confirm": {
+                        "title": "Ostrom-Historie neu importieren",
+                        "description": "{hours} Stunden deiner Ostrom-Verbrauchshistorie wurden von einer Version vor 1.2 gespeichert. Ihre Werte haben die falsche Einheit und die Summe ist zu hoch, deshalb zeigen Verbrauchs- und Kostendiagramme für diesen Zeitraum falsche Werte.\n\nAbsenden löscht die Ostrom-Verbrauchs- und Kostenstatistik und importiert die gesamte Historie neu von der Ostrom-API. Das dauert einige Minuten. Die Einstellungen deines Energie-Dashboards bleiben unverändert."
+                    }
+                },
+                "abort": {
+                    "not_loaded": "Die Ostrom-Integration ist nicht geladen."
+                }
+            }
+        }
+    },
+    "services": {
+        "rebuild_statistics": {
+            "name": "Statistiken neu aufbauen",
+            "description": "Löscht die Ostrom-Verbrauchs- und Kostenstatistik und importiert die gesamte Historie neu von der Ostrom-API."
+        }
     }
 }
