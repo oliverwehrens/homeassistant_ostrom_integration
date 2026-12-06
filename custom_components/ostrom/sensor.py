@@ -8,7 +8,7 @@ from homeassistant.components.sensor import (
     SensorEntity, SensorStateClass, SensorDeviceClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import (
     CoordinatorEntity, DataUpdateCoordinator, UpdateFailed,
@@ -35,6 +35,8 @@ MAX_DAYS_PER_REQUEST = 30 # Max days to use when fetching historical usage data
 # batches. Fetch up to the current hour minus a small margin; the API only returns
 # hours it already has, and later updates continue from the last stored hour.
 CONSUMPTION_SAFETY_MARGIN_HOURS = 1
+# Extra hours requested beyond each price chunk (see _update_cost_statistics)
+PRICE_RANGE_OVERLAP_HOURS = 3
 ENERGY_STATISTIC_ID = f"{DOMAIN}:ostrom_hourly_consumption_energy"
 COST_STATISTIC_ID = f"{DOMAIN}:ostrom_hourly_consumption_cost"
 
@@ -122,7 +124,10 @@ async def async_setup_entry(
     # Add entities before the first refresh
     async_add_entities(entities)
     
-    # Schedule the first refresh instead of waiting for it
+    # Stop a running statistics sync when the entry is unloaded
+    entry.async_on_unload(coordinator.async_cancel_statistics_sync)
+
+    # First refresh only fetches prices; statistics sync runs in the background
     await coordinator.async_refresh()
 
 class OstromDataCoordinator(DataUpdateCoordinator):
@@ -161,6 +166,7 @@ class OstromDataCoordinator(DataUpdateCoordinator):
             sw_version="0.8",
         )
         self.contract_id = None
+        self._statistics_task: Optional[asyncio.Task] = None
 
     async def _async_update_data(self) -> PowerPriceData:
         """Fetch and process price data with proper error handling."""
@@ -180,7 +186,7 @@ class OstromDataCoordinator(DataUpdateCoordinator):
             if self.contract_id is None:
                 self.contract_id = await self._fetch_contracts()
             
-            await self._fetch_historical_data_if_needed()
+            self._start_statistics_sync()
 
             _LOGGER.debug("Successfully updated Ostrom price data")
             return processed_data
@@ -234,6 +240,26 @@ class OstromDataCoordinator(DataUpdateCoordinator):
                 return self.data
 
             raise UpdateFailed(f"Unexpected error fetching Ostrom data: {err}") from err
+
+    def _start_statistics_sync(self) -> None:
+        """Import consumption and cost statistics in the background.
+
+        The first sync can backfill months of history and take minutes. Running it
+        inside the update would block integration setup and the price sensors.
+        """
+        if self._statistics_task and not self._statistics_task.done():
+            _LOGGER.debug("Statistics sync still running, not starting another")
+            return
+        self._statistics_task = self.hass.async_create_background_task(
+            self._fetch_historical_data_if_needed(),
+            name="ostrom_statistics_sync",
+        )
+
+    @callback
+    def async_cancel_statistics_sync(self) -> None:
+        """Cancel a running statistics sync."""
+        if self._statistics_task and not self._statistics_task.done():
+            self._statistics_task.cancel()
 
     def _process_price_data(self, prices) -> PowerPriceData:
         """Process the raw price data into PowerPriceData structure."""
@@ -683,7 +709,11 @@ class OstromDataCoordinator(DataUpdateCoordinator):
             chunk_end = chunk_start + timedelta(days=MAX_DAYS_PER_REQUEST)
 
             try:
-                prices = await self._fetch_price_range(chunk_start, chunk_end)
+                # Request past chunk_end: during summer time the API leaves out
+                # the hour just before endDate. Extra hours are ignored below.
+                prices = await self._fetch_price_range(
+                    chunk_start, chunk_end + timedelta(hours=PRICE_RANGE_OVERLAP_HOURS)
+                )
             except Exception as e:
                 # Stop here; the remaining hours are retried on the next update.
                 _LOGGER.warning(
