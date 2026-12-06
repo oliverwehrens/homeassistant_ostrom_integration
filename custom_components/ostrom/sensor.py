@@ -31,6 +31,10 @@ from homeassistant.helpers.entity import DeviceInfo
 _LOGGER = logging.getLogger(__name__)
 SCAN_INTERVAL_MIN = 10  # Update more frequently for better graphs
 MAX_DAYS_PER_REQUEST = 30 # Max days to use when fetching historical usage data
+# Ostrom publishes consumption per full day once the day is over, so hours appear in
+# batches. Fetch up to the current hour minus a small margin; the API only returns
+# hours it already has, and later updates continue from the last stored hour.
+CONSUMPTION_SAFETY_MARGIN_HOURS = 1
 ENERGY_STATISTIC_ID = f"{DOMAIN}:ostrom_hourly_consumption_energy"
 COST_STATISTIC_ID = f"{DOMAIN}:ostrom_hourly_consumption_cost"
 
@@ -505,8 +509,8 @@ class OstromDataCoordinator(DataUpdateCoordinator):
                 get_last_statistics, self.hass, 1, statistic_id, True, set()
             )
             
-            end_time = self._calculate_end_time(24)  # 24h ago from now
-            
+            end_time = self._calculate_end_time(CONSUMPTION_SAFETY_MARGIN_HOURS)
+
             consumption_sum = 0.0
             last_stats_time = None
             consumption_data_all = []

@@ -17,7 +17,7 @@ The integration imports two hourly statistics into Home Assistant:
 | Ostrom Hourly Energy Consumption | `ostrom:ostrom_hourly_consumption_energy` | Wh |
 | Ostrom Hourly Energy Cost | `ostrom:ostrom_hourly_consumption_cost` | EUR |
 
-Ostrom delivers consumption data with a delay of about 24 hours, so both statistics end roughly one day in the past.
+Ostrom publishes consumption data per full day after the day has ended, so the previous day's hours become available during the current day. The integration checks for new hours on every update (about every 10 minutes) and imports them as soon as the API returns them. Today's consumption is not available until tomorrow.
 
 ### Setup
 
