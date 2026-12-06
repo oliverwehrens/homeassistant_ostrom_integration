@@ -135,10 +135,12 @@ class OstromDataCoordinator(DataUpdateCoordinator):
             name="Ostrom Price Data",
             update_interval=timedelta(seconds=initial_update_interval),
         )
-        self.client_id = entry.data["client_id"]
-        self.client_secret = entry.data["client_secret"]
-        self.zip_code = entry.data["zip_code"]
-        self.environment = entry.data["environment"]
+        # Options (set via "Configure") override the values from initial setup.
+        config = {**entry.data, **entry.options}
+        self.client_id = config["client_id"]
+        self.client_secret = config["client_secret"]
+        self.zip_code = config["zip_code"]
+        self.environment = config["environment"]
         self._access_token = None
         self._token_expiration = None
         self._env_prefix = "sandbox.ostrom-api.io" if self.environment == "sandbox" else "production.ostrom-api.io"
@@ -205,6 +207,13 @@ class OstromDataCoordinator(DataUpdateCoordinator):
 
             raise UpdateFailed(f"Network error fetching Ostrom data: {err}") from err
 
+        except UpdateFailed as err:
+            _LOGGER.error("Ostrom update failed: %s", err)
+            if self.data is not None:
+                _LOGGER.info("Keeping last valid Ostrom data despite the error")
+                return self.data
+            raise
+
         except Exception as err:
             _LOGGER.error(
                 "Unexpected error updating Ostrom price data",
@@ -248,6 +257,11 @@ class OstromDataCoordinator(DataUpdateCoordinator):
         """Get access token."""
         try:
             token_data = await get_access_token(self.client_id, self.client_secret, self.environment)
+            if token_data is None:
+                raise UpdateFailed(
+                    "Could not obtain an Ostrom access token. Check the client ID and "
+                    "secret under the integration's Configure options."
+                )
             self._access_token = token_data["access_token"]
             expires_in = token_data.get("expires_in", 3600)
             self._token_expiration = datetime.now(ZoneInfo("UTC")) + timedelta(seconds=expires_in)
