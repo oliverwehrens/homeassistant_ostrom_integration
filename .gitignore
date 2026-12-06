@@ -1,6 +1,6 @@
 __pycache__/
 .venv
-
+.env
 # Keep brand assets
 !*/brand/
 !*/brand/*.png
