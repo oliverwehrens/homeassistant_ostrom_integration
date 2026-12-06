@@ -27,6 +27,7 @@ from homeassistant.components.recorder.statistics import (
 from . import DOMAIN
 from .auth import get_access_token
 from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.helpers import issue_registry as ir
 
 _LOGGER = logging.getLogger(__name__)
 SCAN_INTERVAL_MIN = 10  # Update more frequently for better graphs
@@ -37,6 +38,11 @@ MAX_DAYS_PER_REQUEST = 30 # Max days to use when fetching historical usage data
 CONSUMPTION_SAFETY_MARGIN_HOURS = 1
 # Extra hours requested beyond each price chunk (see _update_cost_statistics)
 PRICE_RANGE_OVERLAP_HOURS = 3
+# Versions before 1.2 stored hourly consumption in kWh in a Wh statistic and
+# double counted hours in the running sum. More fractional Wh values than this
+# means the stored history comes from such a version.
+LEGACY_MIN_FRACTIONAL_ROWS = 24
+LEGACY_ISSUE_ID = "legacy_statistics"
 ENERGY_STATISTIC_ID = f"{DOMAIN}:ostrom_hourly_consumption_energy"
 COST_STATISTIC_ID = f"{DOMAIN}:ostrom_hourly_consumption_cost"
 
@@ -124,6 +130,8 @@ async def async_setup_entry(
     # Add entities before the first refresh
     async_add_entities(entities)
     
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
+
     # Stop a running statistics sync when the entry is unloaded
     entry.async_on_unload(coordinator.async_cancel_statistics_sync)
 
@@ -167,6 +175,7 @@ class OstromDataCoordinator(DataUpdateCoordinator):
         )
         self.contract_id = None
         self._statistics_task: Optional[asyncio.Task] = None
+        self._legacy_checked = False
 
     async def _async_update_data(self) -> PowerPriceData:
         """Fetch and process price data with proper error handling."""
@@ -251,9 +260,86 @@ class OstromDataCoordinator(DataUpdateCoordinator):
             _LOGGER.debug("Statistics sync still running, not starting another")
             return
         self._statistics_task = self.hass.async_create_background_task(
-            self._fetch_historical_data_if_needed(),
+            self._sync_statistics(),
             name="ostrom_statistics_sync",
         )
+
+    async def _sync_statistics(self) -> None:
+        """Check stored history once, then import new consumption and cost."""
+        if not self._legacy_checked:
+            self._legacy_checked = True
+            try:
+                await self._check_legacy_statistics()
+            except Exception as e:
+                _LOGGER.error("Error checking stored Ostrom statistics: %s", e)
+        await self._fetch_historical_data_if_needed()
+
+    async def _check_legacy_statistics(self) -> None:
+        """Raise a repair issue if the consumption history was written by a version before 1.2.
+
+        Such history has hourly values in kWh instead of Wh (fractional Wh values)
+        and a broken running sum. It cannot be corrected in place; it has to be
+        deleted and imported again.
+        """
+        recorder = get_instance(self.hass)
+        stats = await recorder.async_add_executor_job(
+            statistics_during_period,
+            self.hass,
+            datetime(2000, 1, 1, tzinfo=ZoneInfo("UTC")),
+            None,
+            {ENERGY_STATISTIC_ID},
+            "hour",
+            None,
+            {"state"},
+        )
+        fractional = sum(
+            1
+            for row in stats.get(ENERGY_STATISTIC_ID, [])
+            if row.get("state") is not None
+            and abs(row["state"] - round(row["state"])) > 0.01
+        )
+
+        if fractional >= LEGACY_MIN_FRACTIONAL_ROWS:
+            _LOGGER.warning(
+                "Ostrom consumption history contains %d hours stored by a version "
+                "before 1.2 and is wrong. Use the repair or the "
+                "ostrom.rebuild_statistics action to import it again.",
+                fractional,
+            )
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                LEGACY_ISSUE_ID,
+                is_fixable=True,
+                is_persistent=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key=LEGACY_ISSUE_ID,
+                translation_placeholders={"hours": str(fractional)},
+            )
+        else:
+            ir.async_delete_issue(self.hass, DOMAIN, LEGACY_ISSUE_ID)
+
+    async def async_rebuild_statistics(self) -> None:
+        """Delete consumption and cost statistics and import them again."""
+        task = self._statistics_task
+        if task and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+        done = asyncio.Event()
+        get_instance(self.hass).async_clear_statistics(
+            [ENERGY_STATISTIC_ID, COST_STATISTIC_ID],
+            on_done=lambda: self.hass.loop.call_soon_threadsafe(done.set),
+        )
+        await asyncio.wait_for(done.wait(), timeout=120)
+        _LOGGER.info("Deleted Ostrom statistics, importing history again")
+
+        ir.async_delete_issue(self.hass, DOMAIN, LEGACY_ISSUE_ID)
+        self._legacy_checked = True
+        self._start_statistics_sync()
 
     @callback
     def async_cancel_statistics_sync(self) -> None:

@@ -68,5 +68,27 @@
                 "production": "Production"
             }
         }
+    },
+    "issues": {
+        "legacy_statistics": {
+            "title": "Ostrom consumption history is wrong",
+            "fix_flow": {
+                "step": {
+                    "confirm": {
+                        "title": "Import Ostrom history again",
+                        "description": "{hours} hours of your Ostrom consumption history were stored by a version before 1.2. Their values are in the wrong unit and the running total is too high, so consumption and cost charts show wrong numbers for that period.\n\nSubmit to delete the Ostrom consumption and cost statistics and import the full history again from the Ostrom API. This takes a few minutes. Your Energy dashboard settings are not changed."
+                    }
+                },
+                "abort": {
+                    "not_loaded": "The Ostrom integration is not loaded."
+                }
+            }
+        }
+    },
+    "services": {
+        "rebuild_statistics": {
+            "name": "Rebuild statistics",
+            "description": "Delete the Ostrom consumption and cost statistics and import the full history again from the Ostrom API."
+        }
     }
 }
