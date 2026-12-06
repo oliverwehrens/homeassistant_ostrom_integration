@@ -727,10 +727,25 @@ class OstromDataCoordinator(DataUpdateCoordinator):
         except Exception as e:
             _LOGGER.error("Error in historical data fetching: %s", e)
 
+        # Consumption is written by the recorder thread. Wait until it is stored,
+        # so the cost is computed in this sync instead of the next update.
+        await self._wait_for_recorder()
+
         try:
             await self._update_cost_statistics()
         except Exception as e:
             _LOGGER.error("Error updating cost statistics: %s", e)
+
+    async def _wait_for_recorder(self) -> None:
+        """Wait until the recorder has written all queued statistics."""
+        recorder = get_instance(self.hass)
+        block_till_done = getattr(recorder, "async_block_till_done", None)
+        if block_till_done is None:
+            return
+        try:
+            await asyncio.wait_for(block_till_done(), timeout=60)
+        except Exception as e:
+            _LOGGER.debug("Could not wait for the recorder: %s", e)
 
     @staticmethod
     def _row_start_utc(start) -> datetime:
