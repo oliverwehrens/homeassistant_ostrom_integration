@@ -8,6 +8,33 @@ This integration will poll the API every hour (full hour) and update the sensors
 
 Additionaly it fetches the data for electricty contract and electricity usage for it and stores it in the statistical data, so that it can be referenced and used in Home Assistant Energy ![Home assistant Energy Ostrom](images/ostrom-usage-history.png?raw=true)
 
+## ⚡ Energy Dashboard and Cost Tracking
+
+The integration imports two hourly statistics into Home Assistant:
+
+| Statistic | ID | Unit |
+|---|---|---|
+| Ostrom Hourly Energy Consumption | `ostrom:ostrom_hourly_consumption_energy` | Wh |
+| Ostrom Hourly Energy Cost | `ostrom:ostrom_hourly_consumption_cost` | EUR |
+
+Ostrom delivers consumption data with a delay of about 24 hours, so both statistics end roughly one day in the past.
+
+### Setup
+
+1. Go to **Settings → Dashboards → Energy**.
+2. Under **Electricity grid → Grid consumption**, add a consumption source and select **Ostrom Hourly Energy Consumption**.
+3. Under cost tracking, choose **Use an entity tracking the total costs** and select **Ostrom Hourly Energy Cost**.
+
+The options "Use a static price" and "Use an entity with current price" are disabled for this source. Home Assistant offers them only for entity-based sources, not for imported statistics. That is why the integration provides the cost as its own statistic.
+
+### How the cost is calculated
+
+For each hour: `kWh × (grossKwhPrice + grossKwhTaxAndLevies) / 100` EUR, using the hourly spot price for your ZIP code from the Ostrom API (incl. VAT, taxes and levies).
+
+- The monthly Ostrom base fee and grid fees are **not** included.
+- On first start the cost is calculated for the full existing consumption history (backfill). Hours without a spot price are skipped and logged as a warning.
+- The cost statistic is derived from the stored consumption statistic. Newly imported consumption hours appear in the cost statistic with the next update (within about 10 minutes).
+
 ## ⚙️ Sensors
 
 ![Ostrom Sensors](https://github.com/oliverwehrens/homeassistant_ostrom_integration/blob/main/images/ostrom_sensors.png?raw=true)

@@ -31,6 +31,8 @@ from homeassistant.helpers.entity import DeviceInfo
 _LOGGER = logging.getLogger(__name__)
 SCAN_INTERVAL_MIN = 10  # Update more frequently for better graphs
 MAX_DAYS_PER_REQUEST = 30 # Max days to use when fetching historical usage data
+ENERGY_STATISTIC_ID = f"{DOMAIN}:ostrom_hourly_consumption_energy"
+COST_STATISTIC_ID = f"{DOMAIN}:ostrom_hourly_consumption_cost"
 
 class PowerPriceData:
     """Stores power price data for forecasting."""
@@ -272,13 +274,16 @@ class OstromDataCoordinator(DataUpdateCoordinator):
     async def _fetch_prices(self):
         """Fetch price data including future prices."""
         today = datetime.now(self.local_tz).replace(hour=0,minute=0, second=0, microsecond=0).astimezone(ZoneInfo("UTC"))
-        url = f"https://{self._env_prefix}/spot-prices"
-        
-        headers = {"Authorization": f"Bearer {self._access_token}"}
         tomorrow_end = today + timedelta(days=2)
+        return await self._fetch_price_range(today, tomorrow_end)
+
+    async def _fetch_price_range(self, start_utc: datetime, end_utc: datetime):
+        """Fetch hourly spot prices for [start_utc, end_utc). Works for past dates too."""
+        url = f"https://{self._env_prefix}/spot-prices"
+        headers = {"Authorization": f"Bearer {self._access_token}"}
         params = {
-            "startDate": today.strftime("%Y-%m-%dT%H:00:00.000Z"),
-            "endDate": tomorrow_end.strftime("%Y-%m-%dT%H:00:00.000Z"),
+            "startDate": start_utc.strftime("%Y-%m-%dT%H:00:00.000Z"),
+            "endDate": end_utc.strftime("%Y-%m-%dT%H:00:00.000Z"),
             "resolution": "HOUR",
             "zip": self.zip_code
         }
@@ -287,7 +292,7 @@ class OstromDataCoordinator(DataUpdateCoordinator):
             async with session.get(url, headers=headers, params=params) as response:
                 response.raise_for_status()
                 data = await response.json()
-                return data["data"]
+                return data.get("data") or []
 
     async def _fetch_contracts(self):
         """Fetch available contracts and get the first electricity contract ID."""
@@ -365,7 +370,7 @@ class OstromDataCoordinator(DataUpdateCoordinator):
             return
 
         # Create statistics for hourly consumption
-        statistic_id = f"{DOMAIN}:ostrom_hourly_consumption_energy"
+        statistic_id = ENERGY_STATISTIC_ID
 
         # Prepare statistics data - each hour is an individual measurement
         statistics = []
@@ -492,7 +497,7 @@ class OstromDataCoordinator(DataUpdateCoordinator):
             _LOGGER.debug("Fetching historical data for %s", self.contract_id)
 
             # Check if we have any statistics for this sensor
-            statistic_id = f"{DOMAIN}:ostrom_hourly_consumption_energy"
+            statistic_id = ENERGY_STATISTIC_ID
 
             # Get the last recorded statistic to see what data we already have
             recorder = get_instance(self.hass)
@@ -605,6 +610,132 @@ class OstromDataCoordinator(DataUpdateCoordinator):
 
         except Exception as e:
             _LOGGER.error("Error in historical data fetching: %s", e)
+
+        try:
+            await self._update_cost_statistics()
+        except Exception as e:
+            _LOGGER.error("Error updating cost statistics: %s", e)
+
+    @staticmethod
+    def _row_start_utc(start) -> datetime:
+        """Convert a statistics row 'start' (timestamp or datetime) to an aware UTC datetime."""
+        if isinstance(start, (int, float)):
+            return datetime.fromtimestamp(start, tz=ZoneInfo("UTC"))
+        if isinstance(start, str):
+            start = datetime.fromisoformat(start)
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=ZoneInfo("UTC"))
+        return start.astimezone(ZoneInfo("UTC"))
+
+    async def _update_cost_statistics(self):
+        """Derive the hourly cost statistic from the stored energy statistic and spot prices.
+
+        Cost per hour = kWh * (grossKwhPrice + grossKwhTaxAndLevies) / 100 in EUR.
+        Monthly base and grid fees are not included.
+
+        The energy statistic in the recorder is the source, so the cost history is
+        backfilled automatically for installations that already have consumption data.
+        Energy rows imported in the same update may only become visible in the next update.
+        """
+        recorder = get_instance(self.hass)
+
+        last_cost = await recorder.async_add_executor_job(
+            get_last_statistics, self.hass, 1, COST_STATISTIC_ID, True, {"sum"}
+        )
+        if last_cost and last_cost.get(COST_STATISTIC_ID):
+            last_row = last_cost[COST_STATISTIC_ID][0]
+            start = self._row_start_utc(last_row["start"]) + timedelta(hours=1)
+            cost_sum = float(last_row.get("sum") or 0.0)
+        else:
+            start = datetime(2000, 1, 1, tzinfo=ZoneInfo("UTC"))
+            cost_sum = 0.0
+
+        energy_stats = await recorder.async_add_executor_job(
+            statistics_during_period,
+            self.hass,
+            start,
+            None,
+            {ENERGY_STATISTIC_ID},
+            "hour",
+            None,
+            {"state"},
+        )
+        energy_rows = []
+        for row in energy_stats.get(ENERGY_STATISTIC_ID, []):
+            if row.get("state") is None:
+                continue
+            energy_rows.append((self._row_start_utc(row["start"]), float(row["state"])))
+
+        if not energy_rows:
+            _LOGGER.debug("No new energy statistics for cost calculation")
+            return
+
+        energy_rows.sort(key=lambda r: r[0])
+        statistics = []
+        index = 0
+
+        while index < len(energy_rows):
+            chunk_start = energy_rows[index][0]
+            chunk_end = chunk_start + timedelta(days=MAX_DAYS_PER_REQUEST)
+
+            try:
+                prices = await self._fetch_price_range(chunk_start, chunk_end)
+            except Exception as e:
+                # Stop here; the remaining hours are retried on the next update.
+                _LOGGER.warning(
+                    "Could not fetch spot prices from %s to %s for cost statistics: %s",
+                    chunk_start, chunk_end, e,
+                )
+                break
+
+            price_by_hour = {}
+            for price in prices:
+                try:
+                    ts = datetime.fromisoformat(price["date"].replace("Z", "+00:00"))
+                    price_by_hour[ts.astimezone(ZoneInfo("UTC"))] = (
+                        price["grossKwhPrice"] + price["grossKwhTaxAndLevies"]
+                    ) / 100
+                except (KeyError, TypeError, ValueError) as e:
+                    _LOGGER.debug("Skipping invalid price entry %s: %s", price, e)
+
+            missing = 0
+            while index < len(energy_rows) and energy_rows[index][0] < chunk_end:
+                hour, wh = energy_rows[index]
+                index += 1
+                eur_per_kwh = price_by_hour.get(hour)
+                if eur_per_kwh is None:
+                    missing += 1
+                    continue
+                cost = round(wh / 1000 * eur_per_kwh, 6)
+                cost_sum += cost
+                statistics.append(
+                    StatisticData(start=hour, state=cost, sum=round(cost_sum, 6))
+                )
+
+            if missing:
+                _LOGGER.warning(
+                    "No spot price for %d hour(s) between %s and %s; their cost is skipped",
+                    missing, chunk_start, chunk_end,
+                )
+
+            if index < len(energy_rows):
+                # Avoid throttling
+                await asyncio.sleep(3)
+
+        if not statistics:
+            return
+
+        metadata = StatisticMetaData(
+            mean_type=StatisticMeanType.NONE,
+            has_sum=True,
+            name="Ostrom Hourly Energy Cost",
+            source=DOMAIN,
+            statistic_id=COST_STATISTIC_ID,
+            unit_of_measurement=CURRENCY_EURO,
+            unit_class=None,
+        )
+        async_add_external_statistics(self.hass, metadata, statistics)
+        _LOGGER.info("Added %d hourly cost statistics", len(statistics))
 
 
 class OstromForecastSensor(CoordinatorEntity, SensorEntity):
